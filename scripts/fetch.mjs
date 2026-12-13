@@ -320,7 +320,8 @@ function extractBody(root, base) {
   const tb = findAll(root, nd => hasClass(nd, 't_b'));
   if (tb.length >= 1) {
     const posts = [];
-    for (const el of tb) { const items = []; for (const c of el.children) walkBody(c, {}, items, base); posts.push(...itemsToPosts(items)); }
+    // .t_b自身のstyle（色・大きさ・太字）を効かせるため、子ではなく要素ごと歩く
+    for (const el of tb) { const items = []; walkBody(el, {}, items, base); posts.push(...itemsToPosts(items)); }
     if (posts.length) return posts;
   }
   let container = null;
@@ -502,6 +503,53 @@ async function main() {
   }
   };
   await Promise.all(Array.from({ length: 4 }, feedWorker));
+
+  /* 5.5) フィード本文フォールバック: 直接取得が403で弾かれるブログ（V速ニュップ等）向け。
+     rss2json経由でフィードの全文HTML (content:encoded) を取り、本文として保存する。
+     「続きを読む」で途切れるフィード（流速VIP等）は使わない。コメントは取れない。
+     フィードは直近分しか含まないため、実行のたびに新しい記事から埋めていく。 */
+  const missingByBlog = new Map();
+  for (const a of articles.values()) {
+    if (existingBodies.has(a.id) || wpPosts.has(a.id)) continue;
+    if (!missingByBlog.has(a.blogKey)) missingByBlog.set(a.blogKey, []);
+    missingByBlog.get(a.blogKey).push(a);
+  }
+  const feedBodyTargets = [...missingByBlog.entries()]
+    .map(([key, list]) => ({ blog: blogs.get(key), list, blocked: list.filter(a => (fetchState.errors[a.id] || '').includes('403')).length }))
+    .filter(t => t.blog && !t.blog.pinned && t.blocked >= 10 && t.blocked / t.list.length >= 0.3)
+    .sort((x, y) => y.list.length - x.list.length)
+    .slice(0, 8);
+  for (const t of feedBodyTargets) {
+    const feedCands = [];
+    if (feedUrlByBlog.has(t.blog.key)) feedCands.push(feedUrlByBlog.get(t.blog.key));
+    for (const cand of ['index.rdf', 'atom.xml']) {
+      try { feedCands.push(new URL(cand, t.blog.url.endsWith('/') ? t.blog.url : t.blog.url + '/').href); } catch { /* ignore */ }
+    }
+    let filled = 0;
+    for (const feedUrl of [...new Set(feedCands)]) {
+      let data = null;
+      try { data = await fetchJSON(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feedUrl)}&count=50`, 30000); } catch { /* ignore */ }
+      await new Promise(r => setTimeout(r, 500));
+      if (!data || data.status !== 'ok' || !Array.isArray(data.items) || !data.items.length) continue;
+      for (const it of data.items) {
+        if (!it.link || !it.content) continue;
+        if (/続きを読む/.test(it.content.slice(-300))) continue; // 途切れているフィードは本文にしない
+        const pub = it.pubDate ? Date.parse(String(it.pubDate).replace(' ', 'T') + 'Z') : null;
+        const id = addArticle(t.blog.key, it.title || '', it.link, Number.isFinite(pub) ? pub : null);
+        if (!id || existingBodies.has(id)) continue;
+        const a = articles.get(id);
+        const posts = extractBody(parseHTML(it.content), it.link);
+        if (!posts.length) continue;
+        await writeFile(join(ARTICLES_DIR, id + '.json'), JSON.stringify({ id, publishedAt: a.publishedAt, posts, comments: [] }));
+        existingBodies.add(id);
+        delete fetchState.failed[id];
+        delete fetchState.errors[id];
+        stats.bodiesNew++; filled++;
+      }
+      if (filled) break;
+    }
+    log(`feed-body ${t.blog.name}: filled ${filled} (missing was ${t.list.length})`);
+  }
 
   /* 6) 本文取得 (本文のない全記事が対象・上限なし。ブログ間でラウンドロビンに並べ、途中で止まっても特定ブログだけが残らないようにする) */
   const byBlog = new Map();
