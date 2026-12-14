@@ -528,7 +528,13 @@ async function main() {
     let filled = 0;
     for (const feedUrl of [...new Set(feedCands)]) {
       let data = null;
-      try { data = await fetchJSON(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(feedUrl)}&count=50`, 30000); } catch { /* ignore */ }
+      // rss2json側のキャッシュが半日近く古いことがあるため、毎回URLを変えて最新フィードを取らせる
+      const bust = feedUrl + (feedUrl.includes('?') ? '&' : '?') + 'v=' + Date.now();
+      for (const u of [bust, feedUrl]) {
+        try { data = await fetchJSON(`https://api.rss2json.com/v1/api.json?rss_url=${encodeURIComponent(u)}&count=50`, 30000); } catch { data = null; }
+        if (data && data.status === 'ok' && Array.isArray(data.items) && data.items.length) break;
+        data = null;
+      }
       await new Promise(r => setTimeout(r, 500));
       if (!data || data.status !== 'ok' || !Array.isArray(data.items) || !data.items.length) continue;
       for (const it of data.items) {
