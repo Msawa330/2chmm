@@ -44,7 +44,7 @@ main{max-width:760px;margin:0 auto;padding:0 12px 40px}
 /* article */
 .articlewrap{background:#fff;color:#111;min-height:100vh}
 .articlewrap .backbtn{background:#fff;color:#111;border-color:#d1d5db}
-.articleinner{max-width:760px;margin:0 auto;padding:0 12px 48px}
+.articleinner{max-width:760px;margin:0 auto;padding:0 12px 96px}
 .arthead{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid #e5e7eb;padding:10px 12px;display:flex;align-items:center;gap:8px}
 .arthead .back{color:var(--accent);border:1px solid #d1d5db;border-radius:8px;padding:5px 10px;font-size:14px;flex-shrink:0}
 .arthead .meta{flex:1;font-size:12px;color:#6b7280;min-width:0;overflow-wrap:anywhere}
@@ -57,6 +57,7 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 .cmtsec{margin-top:22px}
 .cmtsec h2{font-size:15px;border-bottom:2px solid #111;padding-bottom:4px}
 .cmt{padding:9px 0;border-bottom:1px solid #e5e7eb;white-space:pre-wrap;overflow-wrap:anywhere}
+.floatback{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#111;border:1px solid #d1d5db;border-radius:999px;padding:11px 18px;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
 /* viewer */
 #viewer{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.95);display:none;touch-action:none;overflow:hidden}
 #viewer.open{display:block}
@@ -475,11 +476,11 @@ function renderArticle() {
       h += '</div>';
     }
   }
-  h += '<button class="backbtn" id="aBack2">← 一覧に戻る</button></div></div>';
+  h += '</div><button class="floatback" id="aBackFloat">← 一覧</button></div>';
   $app.innerHTML = h;
   const back = () => { lastNavAt = Date.now(); lockNav(); state.article = null; articleScrollY = 0; saveView(); const rp = returnPos; returnPos = null; requestAnimationFrame(() => { render(); if (rp && rp.key === listKey()) restoreScrollSticky(rp.y); else restoreListScroll(); }); };
   document.getElementById('aBack').addEventListener('click', back);
-  document.getElementById('aBack2').addEventListener('click', back);
+  document.getElementById('aBackFloat').addEventListener('click', back);
   $app.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(el.dataset.view)));
 }
 /* ---------- image viewer: pinch zoom ---------- */
