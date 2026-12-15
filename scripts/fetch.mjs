@@ -435,11 +435,12 @@ async function main() {
   try {
     const after = new Date(Date.now() - OBANYU_DAYS * 86400000).toISOString();
     for (let page = 1; page <= 4; page++) {
-      const posts = await fetchJSON(`${OBANYU_URL}wp-json/wp/v2/posts?per_page=100&page=${page}&after=${encodeURIComponent(after)}&_fields=id,date,link,title,content`);
+      const posts = await fetchJSON(`${OBANYU_URL}wp-json/wp/v2/posts?per_page=100&page=${page}&after=${encodeURIComponent(after)}&_fields=id,date_gmt,link,title,content`);
       if (!Array.isArray(posts) || !posts.length) break;
       for (const p of posts) {
         const title = decodeEntities(String(p.title?.rendered || '').replace(/<[^>]+>/g, '')).trim();
-        const id = addArticle(obanyuKey, title, p.link, Date.parse(p.date) || null);
+        // dateはサイト現地時刻（JST）でタイムゾーン表記がないため、UTCのdate_gmtを使う（9時間ずれ防止）
+        const id = addArticle(obanyuKey, title, p.link, p.date_gmt ? Date.parse(p.date_gmt + 'Z') : null);
         wpPosts.set(id, { wpId: p.id, contentHtml: p.content?.rendered || '' });
       }
       if (posts.length < 100) break;
