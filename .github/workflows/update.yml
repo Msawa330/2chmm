@@ -2,8 +2,9 @@ name: Update data
 
 on:
   schedule:
-    # 毎時0分 (UTC) にデータ更新。混雑時は数分〜数十分遅れることがある
-    - cron: '0 * * * *'
+    # 毎時3回、混雑する0分を避けた時刻にデータ更新を試みる。
+    # GitHub側の都合で間引かれることがあるため、回数を増やして実効頻度を上げる。
+    - cron: '7,27,47 * * * *'
   workflow_dispatch:
 
 permissions:
