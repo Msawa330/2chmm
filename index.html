@@ -182,6 +182,8 @@ function bindHeader() {
   if (rb) rb.addEventListener('click', refreshData);
 }
 // ヘッダーの再読み込み：最新の一覧データを取り直して、その場で表示を更新する（位置は保つ）
+// 一覧データ自体は自動更新（数時間〜半日おき）で作られるため、おばにゅーだけは
+// ブラウザから直接最新記事を取りに行って、その場で一覧と本文へ反映する。
 async function refreshData() {
   if (refreshing) return;
   refreshing = true;
@@ -192,8 +194,179 @@ async function refreshData() {
     try { const cache = await caches.open('data-2chmm'); cache.put('data/index.json', res.clone()); } catch { /* ignore */ }
     state.data = await res.json();
   } catch { /* オフライン時は何もしない */ }
+  await fetchObanyuLive();
   refreshing = false;
   if (!state.article) { const y = window.scrollY; render(); restoreScrollSticky(y); }
+}
+/* ---------- おばにゅー直接取得（WordPress API） ---------- */
+const OBANYU_API = 'https://overwatch2-news.apexlegends-leaksnews.com/wp-json/wp/v2/posts?per_page=30&_fields=id,date_gmt,link,title,content';
+const liveBodies = new Map(); // articleId -> {posts, comments, publishedAt}
+async function idOfClient(url) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(url.replace(/#.*$/, '')));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
+}
+const DATE_PART = String.raw`(?:(?:20)?\d{2}/\d{1,2}/\d{1,2}\s*\([日月火水木金土]\)\s*\d{1,2}:\d{2}:\d{2}(?:\.\d{1,3})?|\d{4}年\d{1,2}月\d{1,2}日\s*\d{1,2}:\d{2}(?::\d{2})?)`;
+const HEADER_LINE_RE = new RegExp(String.raw`^\s*\d{1,4}\s*[:：]\s*(?:[^:：\n]{0,40}?\s*[:：]?\s*)?` + DATE_PART + String.raw`(?:\s*ID\s*[:：]\s*\S+)?\s*$`);
+const HEADER_PREFIX_RE = new RegExp(String.raw`^\s*\d{1,4}\s*[:：]\s*(?:[^:：\n]{0,40}?\s*[:：]?\s*)?` + DATE_PART + String.raw`(?:\s*ID\s*[:：]\s*\S+)?\s+`);
+const SHORT_HEADER_RE = /^\s*\d{1,4}\s*[:：]\s*\S[^:：\n]{0,30}$/;
+function isHeaderLine(text, hasMoreLines) {
+  const t = text.trim();
+  if (!t) return false;
+  if (HEADER_LINE_RE.test(t)) return true;
+  if (hasMoreLines && SHORT_HEADER_RE.test(t) && !/[。！？!?、,」』）)]/.test(t.slice(t.indexOf(':') + 1)) && t.length <= 36) return true;
+  return false;
+}
+const FONT_SIZE_MAP = { 1: 10, 2: 13, 3: 16, 4: 18, 5: 24, 6: 32, 7: 48 };
+const AD_CLASS_RE = /(^|[-_\s])(ad|ads|advert|sponsor|pr|affiliate|rakuten|amazon)([-_\s]|$)/i;
+const AD_URL_RE = /(amazon\.(co\.jp|com)\/(gp|dp|.*tag=)|rakuten|a8\.net|valuecommerce|accesstrade|ad\.|ads\.|doubleclick|googlesyndication|px\.a8|b\.hatena|share_|twitter-share|facebook\.com\/sharer|line\.me\/R\/msg|intent\/tweet)/i;
+const IMG_SKIP_RE = /(banner|logo|icon|favicon|button|btn|share|pixel|spacer|blank|hatena|bookmark|feedly|pocket|line_|twitter|facebook|instagram|ranking|badge)/i;
+function parseStyleClient(style = '') {
+  const out = {};
+  for (const part of style.split(';')) {
+    const idx = part.indexOf(':');
+    if (idx > 0) out[part.slice(0, idx).trim().toLowerCase()] = part.slice(idx + 1).trim();
+  }
+  return out;
+}
+function absUrlClient(u, base) { try { return new URL(u, base).href; } catch { return null; } }
+function walkDom(node, ctx, items, base) {
+  if (node.nodeType === 3) {
+    const text = node.nodeValue.replace(/[ \t\r\f\v]+/g, ' ');
+    const urlRe = /(https?:\/\/[^\s"'<>]+)/g;
+    let last = 0, m;
+    while ((m = urlRe.exec(text))) {
+      const before = text.slice(last, m.index);
+      if (before) items.push({ ...ctx, text: before });
+      const u = m[1].replace(/[)、。」』]+$/, '');
+      const rest = m[1].slice(u.length);
+      if (/\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(u)) items.push({ img: u });
+      else if (/^https?:\/\/imgur\.com\/([A-Za-z0-9]{5,8})\/?$/.test(u)) items.push({ img: 'https://i.imgur.com/' + RegExp.$1 + '.jpg' });
+      else items.push({ ...ctx, text: u });
+      if (rest) items.push({ ...ctx, text: rest });
+      last = m.index + m[1].length;
+    }
+    const tail = text.slice(last);
+    if (tail) items.push({ ...ctx, text: tail });
+    return;
+  }
+  if (node.nodeType !== 1) return;
+  const tag = node.tagName.toLowerCase();
+  if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'form' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
+  const cls = (node.getAttribute('class') || '') + ' ' + (node.getAttribute('id') || '');
+  if (AD_CLASS_RE.test(cls)) return;
+  const nctx = { ...ctx };
+  const st = parseStyleClient(node.getAttribute('style') || '');
+  if (st.color) nctx.color = st.color;
+  if (st['font-size']) { const px = parseFloat(st['font-size']); if (px >= 8 && px <= 60) nctx.size = Math.round(px); }
+  if (st['font-weight'] && (st['font-weight'] === 'bold' || parseInt(st['font-weight']) >= 600)) nctx.bold = true;
+  if (tag === 'b' || tag === 'strong') nctx.bold = true;
+  if (tag === 'font') {
+    if (node.getAttribute('color')) nctx.color = node.getAttribute('color');
+    const sz = (node.getAttribute('size') || '').trim();
+    if (/^[1-7]$/.test(sz)) nctx.size = FONT_SIZE_MAP[sz];
+  }
+  if (tag === 'a') {
+    const href = node.getAttribute('href') ? absUrlClient(node.getAttribute('href'), base) : null;
+    if (href && /^https?:/.test(href) && !AD_URL_RE.test(href)) nctx.href = href; else nctx.href = undefined;
+  }
+  if (tag === 'img') {
+    const src = node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-original') || '';
+    const u = src ? absUrlClient(src, base) : null;
+    const w = parseInt(node.getAttribute('width') || ''), hgt = parseInt(node.getAttribute('height') || '');
+    if (u && /^https?:/.test(u) && !IMG_SKIP_RE.test(u) && !AD_URL_RE.test(u) && !(w > 0 && w <= 2) && !(hgt > 0 && hgt <= 2)) items.push({ img: u });
+    return;
+  }
+  if (tag === 'video') {
+    const srcEl = node.querySelector('source');
+    const src = node.getAttribute('src') || (srcEl && srcEl.getAttribute('src'));
+    const u = src ? absUrlClient(src, base) : null;
+    if (u) { items.push({ br: 1 }); items.push({ text: u, href: u }); items.push({ br: 1 }); }
+    return;
+  }
+  if (tag === 'iframe') {
+    const src = node.getAttribute('src') ? absUrlClient(node.getAttribute('src'), base) : null;
+    if (src && /youtube/.test(src)) { items.push({ br: 1 }); items.push({ text: src, href: src }); items.push({ br: 1 }); }
+    return;
+  }
+  if (tag === 'br') { items.push({ br: 1 }); return; }
+  const BLOCK = new Set(['div', 'p', 'li', 'tr', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table', 'ul', 'ol', 'pre', 'figure', 'figcaption', 'dd', 'dt']);
+  const isBlock = BLOCK.has(tag);
+  if (isBlock) items.push({ br: 1 });
+  for (const c of node.childNodes) walkDom(c, nctx, items, base);
+  if (isBlock) items.push({ br: 1 });
+}
+function itemsToPostsClient(items) {
+  const lines = [[]];
+  for (const it of items) {
+    if (it.br) { if (lines[lines.length - 1].length) lines.push([]); continue; }
+    lines[lines.length - 1].push(it);
+  }
+  const posts = [];
+  let cur = [];
+  const flush = () => {
+    const cleaned = cur.map(segs => segs.filter(s => s.img || (s.text && s.text.trim()))).filter(segs => segs.length);
+    const has = cleaned.some(segs => segs.some(s => s.img || (s.text || '').trim()));
+    if (has) posts.push(cleaned.flatMap(segs => [...segs, { br: 1 }]).slice(0, -1));
+    cur = [];
+  };
+  lines.forEach((segs, li) => {
+    const text = segs.map(s => s.img ? '' : (s.text || '')).join('');
+    const hasImg = segs.some(s => s.img);
+    if (!hasImg && isHeaderLine(text, li < lines.length - 1)) { flush(); return; }
+    if (!hasImg && HEADER_PREFIX_RE.test(text)) {
+      flush();
+      const stripped = text.replace(HEADER_PREFIX_RE, '');
+      const first = segs.find(s => !s.img && s.text);
+      if (first) { const pos = first.text.indexOf(stripped.slice(0, 10)); first.text = pos >= 0 ? first.text.slice(pos) : stripped; }
+    }
+    cur.push(segs);
+  });
+  flush();
+  return posts.filter(p => p.some(s => s.img || (s.text || '').trim().length >= 1)).slice(0, 400);
+}
+function htmlToPosts(html, base) {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  const items = [];
+  for (const c of doc.body.childNodes) walkDom(c, {}, items, base);
+  return itemsToPostsClient(items);
+}
+function decodeTitle(html) {
+  const doc = new DOMParser().parseFromString(html || '', 'text/html');
+  return doc.body.textContent.trim();
+}
+// おばにゅーの最新記事を直接取得して一覧へ足す。変わったら true。
+async function fetchObanyuLive() {
+  if (!state.data) return false;
+  const blog = state.data.blogs.find(b => b.pinned) || state.data.blogs.find(b => b.name === 'おばにゅー');
+  if (!blog) return false;
+  let posts;
+  try {
+    const res = await fetch(OBANYU_API, { cache: 'no-cache' });
+    if (!res.ok) return false;
+    posts = await res.json();
+  } catch { return false; }
+  if (!Array.isArray(posts)) return false;
+  let changed = false;
+  for (const p of posts) {
+    if (!p.link) continue;
+    const id = await idOfClient(p.link);
+    const publishedAt = p.date_gmt ? Date.parse(p.date_gmt + 'Z') : null;
+    const existing = state.data.articles.find(a => a.id === id);
+    if (existing) {
+      if (publishedAt && existing.publishedAt !== publishedAt) { existing.publishedAt = publishedAt; changed = true; }
+      if (!existing.hasBody) {
+        const bodyPosts = htmlToPosts(p.content && p.content.rendered, p.link);
+        if (bodyPosts.length) { liveBodies.set(id, { posts: bodyPosts, comments: [], publishedAt }); existing.hasBody = true; changed = true; }
+      }
+    } else {
+      const bodyPosts = htmlToPosts(p.content && p.content.rendered, p.link);
+      state.data.articles.push({ id, blogKey: blog.key, title: decodeTitle(p.title && p.title.rendered), url: p.link, publishedAt, hasBody: bodyPosts.length > 0 });
+      if (bodyPosts.length) liveBodies.set(id, { posts: bodyPosts, comments: [], publishedAt });
+      changed = true;
+    }
+  }
+  if (changed) state.data.articles.sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+  return changed;
 }
 function chipsHTML() {
   let h = '<div class="chips"><button class="chip' + (!state.blog ? ' on' : '') + '" data-blog="">すべて</button>';
@@ -257,6 +430,12 @@ async function openArticle(id, restoreY = null, fromY = null) {
   state.read.add(id); saveRead();
   renderArticle();
   window.scrollTo(0, 0);
+  if (liveBodies.has(id)) {
+    state.article.body = liveBodies.get(id);
+    renderArticle();
+    if (restoreY) { restoreScrollSticky(restoreY); articleScrollY = restoreY; }
+    return;
+  }
   if (!meta.hasBody) { state.article.body = { posts: [], comments: [], missing: true }; renderArticle(); return; }
   try {
     const res = await fetch('data/articles/' + id + '.json');
@@ -396,6 +575,12 @@ if ('serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.j
     }
   } catch (e) {
     if (!rendered) $app.innerHTML = '<main><div class="empty">データを読み込めませんでした。<br>しばらく待ってから開き直してください。</div></main>';
+  }
+  // おばにゅーは起動時にも裏で最新を取りに行く
+  if (rendered && await fetchObanyuLive() && !state.article) {
+    const y = window.scrollY;
+    render();
+    restoreScrollSticky(y);
   }
 })();
 </script>
