@@ -109,10 +109,11 @@ window.addEventListener('wheel', cancelStickyRestore, { passive: true });
 // 表示中の記事・絞り込み・スクロール位置を保存しておき、再読み込み時は30分以内なら元の記事と位置へ復帰する。
 const VIEW_KEY = 'viewStateV1';
 let articleScrollY = 0;
+let articleStack = []; // 本文リンクで記事から記事へ移動したときの戻り先 {id, y}
 let viewSaveAt = 0;
 function saveView() {
   try {
-    localStorage.setItem(VIEW_KEY, JSON.stringify({ t: Date.now(), blog: state.blog, articleId: state.article ? state.article.meta.id : null, articleScrollY, memo: scrollMemo }));
+    localStorage.setItem(VIEW_KEY, JSON.stringify({ t: Date.now(), blog: state.blog, articleId: state.article ? state.article.meta.id : null, articleScrollY, memo: scrollMemo, stack: articleStack }));
   } catch { /* ignore */ }
 }
 function scheduleSaveView() {
@@ -133,6 +134,7 @@ function restoreView() {
     const v = JSON.parse(localStorage.getItem(VIEW_KEY) || 'null');
     if (v && Date.now() - v.t <= 30 * 60 * 1000) {
       if (v.memo) Object.assign(scrollMemo, v.memo);
+      if (Array.isArray(v.stack)) articleStack = v.stack.filter(s => s && state.data.articles.some(a => a.id === s.id));
       if (v.blog && blogByKey(v.blog)) state.blog = v.blog;
       if (v.articleId) {
         const meta = state.data.articles.find(a => a.id === v.articleId);
@@ -413,11 +415,31 @@ function bindList() {
   $app.querySelectorAll('[data-blog]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = el.dataset.blog || null; render(); restoreListScroll(); saveView(); }));
   $app.querySelectorAll('[data-more]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = el.dataset.more; render(); restoreListScroll(); saveView(); }));
   $app.querySelectorAll('[data-clear]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = null; render(); restoreListScroll(); saveView(); }));
-  $app.querySelectorAll('[data-art]').forEach(el => el.addEventListener('click', () => { if (Date.now() - lastNavAt < 600) return; openArticle(el.dataset.art); }));
+  $app.querySelectorAll('[data-art]').forEach(el => el.addEventListener('click', () => { if (Date.now() - lastNavAt < 600) return; articleStack = []; openArticle(el.dataset.art); }));
 }
 // 記事を開く瞬間に「戻り先の位置」を専用の変数へ記録する。他の処理からは書き換えないので、
 // スクロールの惰性などで記録が壊れることがない。戻る時はこの位置へそのまま戻す。
 let returnPos = null;
+// 本文中のリンク先が取り込み済みの記事なら、外部サイトではなくアプリ内で開く。
+// URLはクエリ（utm等）・スキーム・wwwの有無を除いて照合する。
+function normArtUrl(u) {
+  try {
+    const x = new URL(u);
+    return x.hostname.replace(/^www\./, '') + x.pathname.replace(/\/$/, '');
+  } catch { return null; }
+}
+let artUrlMap = null, artUrlMapFor = null, artUrlMapLen = -1;
+function articleIdByUrl(u) {
+  if (!state.data) return null;
+  if (artUrlMapFor !== state.data || artUrlMapLen !== state.data.articles.length) {
+    artUrlMap = new Map();
+    for (const a of state.data.articles) { const k = normArtUrl(a.url); if (k && !artUrlMap.has(k)) artUrlMap.set(k, a.id); }
+    artUrlMapFor = state.data;
+    artUrlMapLen = state.data.articles.length;
+  }
+  const k = normArtUrl(u);
+  return k ? (artUrlMap.get(k) || null) : null;
+}
 async function openArticle(id, restoreY = null, fromY = null) {
   const meta = state.data.articles.find(a => a.id === id);
   if (!meta) return;
@@ -456,14 +478,19 @@ function segHTML(s) {
   if (s.bold) style += 'font-weight:bold;';
   const t = esc(s.text || '');
   const inner = style ? '<span style="' + style + '">' + t + '</span>' : t;
-  if (s.href) return '<a href="' + esc(s.href) + '" target="_blank" rel="noopener noreferrer">' + inner + '</a>';
+  if (s.href) {
+    const tid = articleIdByUrl(s.href);
+    if (tid && (!state.article || tid !== state.article.meta.id)) return '<a href="#" data-artlink="' + esc(tid) + '">' + inner + '</a>';
+    return '<a href="' + esc(s.href) + '" target="_blank" rel="noopener noreferrer">' + inner + '</a>';
+  }
   return inner;
 }
 function renderArticle() {
   const { meta, body } = state.article;
   const b = blogByKey(meta.blogKey);
   const dt = body && body.publishedAt ? body.publishedAt : meta.publishedAt;
-  let h = '<div class="articlewrap"><div class="arthead"><button class="back" id="aBack">← 一覧</button><div class="meta">' + esc(b ? b.name : '') + (dt ? ' ・ ' + esc(fmtDT(dt)) : '') + '</div><a class="orig" href="' + esc(meta.url) + '" target="_blank" rel="noopener noreferrer">元記事</a></div><div class="articleinner">';
+  const backLabel = articleStack.length ? '← 戻る' : '← 一覧';
+  let h = '<div class="articlewrap"><div class="arthead"><button class="back" id="aBack">' + backLabel + '</button><div class="meta">' + esc(b ? b.name : '') + (dt ? ' ・ ' + esc(fmtDT(dt)) : '') + '</div><a class="orig" href="' + esc(meta.url) + '" target="_blank" rel="noopener noreferrer">元記事</a></div><div class="articleinner">';
   h += '<h1 class="atitle">' + esc(meta.title) + '</h1>';
   if (dt) h += '<div class="adate">' + esc(fmtDT(dt)) + '</div>';
   if (!body) h += '<div class="empty">読み込み中…</div>';
@@ -476,11 +503,20 @@ function renderArticle() {
       h += '</div>';
     }
   }
-  h += '</div><button class="floatback" id="aBackFloat">← 一覧</button></div>';
+  h += '</div><button class="floatback" id="aBackFloat">' + backLabel + '</button></div>';
   $app.innerHTML = h;
-  const back = () => { lastNavAt = Date.now(); lockNav(); state.article = null; articleScrollY = 0; saveView(); const rp = returnPos; returnPos = null; requestAnimationFrame(() => { render(); if (rp && rp.key === listKey()) restoreScrollSticky(rp.y); else restoreListScroll(); }); };
+  const back = () => {
+    if (articleStack.length) { const prev = articleStack.pop(); openArticle(prev.id, prev.y || 0); return; }
+    lastNavAt = Date.now(); lockNav(); state.article = null; articleScrollY = 0; saveView(); const rp = returnPos; returnPos = null; requestAnimationFrame(() => { render(); if (rp && rp.key === listKey()) restoreScrollSticky(rp.y); else restoreListScroll(); });
+  };
   document.getElementById('aBack').addEventListener('click', back);
   document.getElementById('aBackFloat').addEventListener('click', back);
+  $app.querySelectorAll('[data-artlink]').forEach(el => el.addEventListener('click', (e) => {
+    e.preventDefault();
+    if (Date.now() - lastNavAt < 600) return;
+    articleStack.push({ id: meta.id, y: window.scrollY });
+    openArticle(el.dataset.artlink);
+  }));
   $app.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(el.dataset.view)));
 }
 /* ---------- image viewer: pinch zoom ---------- */
