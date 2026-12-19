@@ -401,11 +401,11 @@ function renderTop() {
 function renderBlog() {
   const b = blogByKey(state.blog);
   const arts = artsOf(state.blog);
-  let h = headerHTML() + '<main>' + chipsHTML();
+  let h = headerHTML() + '<main style="padding-bottom:96px">' + chipsHTML();
   h += '<section class="blogsec"><div class="bloghead cat-' + esc(b.category) + '"><div class="bname">' + esc(b.name) + '</div><button class="more" data-clear="1">戻る</button></div>';
   if (!arts.length) h += '<div class="empty">記事がありません</div>';
   for (const a of arts) h += rowHTML(a);
-  h += '</section><button class="backbtn" data-clear="1">← 一覧に戻る</button></main>';
+  h += '</section></main><button class="floatback" data-clear="1">← 一覧</button>';
   $app.innerHTML = h;
   bindList();
   bindHeader();
