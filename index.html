@@ -16,7 +16,9 @@
 :root{--bg:#fafafa;--fg:#111;--dim:#6b7280;--line:#e5e7eb;--accent:#2563eb;--card:#fff}
 @media (prefers-color-scheme: dark){:root{--bg:#111;--fg:#f3f4f6;--dim:#9ca3af;--line:#2a2a2a;--card:#1a1a1a}}
 *{box-sizing:border-box}
-html,body{margin:0;padding:0;overflow-x:clip;background:var(--bg);color:var(--fg)}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--fg)}
+/* 横はみ出しは #app 側でふさぐ。html/body に overflow を付けると iOS で position:fixed/sticky がずれることがある */
+#app{overflow-x:clip}
 body{font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;font-size:15px;line-height:1.55;-webkit-text-size-adjust:100%}
 button{font:inherit;cursor:pointer;background:none;border:none;color:inherit}
 a{color:var(--accent);overflow-wrap:anywhere}
@@ -57,7 +59,8 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 .cmtsec{margin-top:22px}
 .cmtsec h2{font-size:15px;border-bottom:2px solid #111;padding-bottom:4px}
 .cmt{padding:9px 0;border-bottom:1px solid #e5e7eb;white-space:pre-wrap;overflow-wrap:anywhere}
-.floatback{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#111;border:1px solid #d1d5db;border-radius:999px;padding:11px 18px;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
+.floatback{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#111;border:1px solid #d1d5db;border-radius:999px;padding:11px 18px;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.18);transform:translateZ(0)}
+.floatback[hidden]{display:none}
 /* viewer */
 #viewer{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.95);display:none;touch-action:none;overflow:hidden}
 #viewer.open{display:block}
@@ -70,6 +73,7 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 </head>
 <body>
 <div id="app"></div>
+<button id="floatBack" class="floatback" hidden>← 一覧</button>
 <div id="viewer" aria-hidden="true">
   <button class="vclose" id="vClose">閉じる</button>
   <div class="stage" id="vStage"><img id="vImg" alt=""></div>
@@ -397,6 +401,7 @@ function renderTop() {
   $app.innerHTML = h;
   bindList();
   bindHeader();
+  updateFloat();
 }
 function renderBlog() {
   const b = blogByKey(state.blog);
@@ -405,16 +410,30 @@ function renderBlog() {
   h += '<section class="blogsec"><div class="bloghead cat-' + esc(b.category) + '"><div class="bname">' + esc(b.name) + '</div><button class="more" data-clear="1">戻る</button></div>';
   if (!arts.length) h += '<div class="empty">記事がありません</div>';
   for (const a of arts) h += rowHTML(a);
-  h += '</section></main><button class="floatback" data-clear="1">← 一覧</button>';
+  h += '</section></main>';
   $app.innerHTML = h;
   bindList();
   bindHeader();
+  updateFloat();
 }
 let lastNavAt = 0;
+function clearBlog() { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = null; render(); restoreListScroll(); saveView(); }
+function articleBack() {
+  if (articleStack.length) { const prev = articleStack.pop(); openArticle(prev.id, prev.y || 0); return; }
+  lastNavAt = Date.now(); lockNav(); state.article = null; articleScrollY = 0; saveView(); const rp = returnPos; returnPos = null; requestAnimationFrame(() => { render(); if (rp && rp.key === listKey()) restoreScrollSticky(rp.y); else restoreListScroll(); });
+}
+// フロートの戻るボタンは画面の再描画で作り直さず、body直下の1個を使い回す（iOSで固定位置がずれる対策）
+const $floatBack = document.getElementById('floatBack');
+function updateFloat() {
+  if (state.article) { $floatBack.textContent = articleStack.length ? '← 戻る' : '← 一覧'; $floatBack.hidden = false; }
+  else if (state.blog) { $floatBack.textContent = '← 一覧'; $floatBack.hidden = false; }
+  else $floatBack.hidden = true;
+}
+$floatBack.addEventListener('click', () => { if (state.article) articleBack(); else if (state.blog) clearBlog(); });
 function bindList() {
   $app.querySelectorAll('[data-blog]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = el.dataset.blog || null; render(); restoreListScroll(); saveView(); }));
   $app.querySelectorAll('[data-more]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = el.dataset.more; render(); restoreListScroll(); saveView(); }));
-  $app.querySelectorAll('[data-clear]').forEach(el => el.addEventListener('click', () => { lastNavAt = Date.now(); saveListScroll(); lockNav(); state.blog = null; render(); restoreListScroll(); saveView(); }));
+  $app.querySelectorAll('[data-clear]').forEach(el => el.addEventListener('click', clearBlog));
   $app.querySelectorAll('[data-art]').forEach(el => el.addEventListener('click', () => { if (Date.now() - lastNavAt < 600) return; articleStack = []; openArticle(el.dataset.art); }));
 }
 // 記事を開く瞬間に「戻り先の位置」を専用の変数へ記録する。他の処理からは書き換えないので、
@@ -503,14 +522,10 @@ function renderArticle() {
       h += '</div>';
     }
   }
-  h += '</div><button class="floatback" id="aBackFloat">' + backLabel + '</button></div>';
+  h += '</div></div>';
   $app.innerHTML = h;
-  const back = () => {
-    if (articleStack.length) { const prev = articleStack.pop(); openArticle(prev.id, prev.y || 0); return; }
-    lastNavAt = Date.now(); lockNav(); state.article = null; articleScrollY = 0; saveView(); const rp = returnPos; returnPos = null; requestAnimationFrame(() => { render(); if (rp && rp.key === listKey()) restoreScrollSticky(rp.y); else restoreListScroll(); });
-  };
-  document.getElementById('aBack').addEventListener('click', back);
-  document.getElementById('aBackFloat').addEventListener('click', back);
+  document.getElementById('aBack').addEventListener('click', articleBack);
+  updateFloat();
   $app.querySelectorAll('[data-artlink]').forEach(el => el.addEventListener('click', (e) => {
     e.preventDefault();
     if (Date.now() - lastNavAt < 600) return;
