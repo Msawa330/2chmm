@@ -3,7 +3,7 @@
 // - アプリ本体はネットワーク優先だが、2.5秒で応答が無ければキャッシュから出す（遅い回線で固まらない）
 // - 記事JSONはキャッシュ優先で即表示
 // - 一覧データ(data/index.json)はページ側がキャッシュ即表示＋裏で更新するので、ここでは素通しする
-const SHELL = 'shell-v4';
+const SHELL = 'shell-v5';
 const DATA = 'data-2chmm';
 const CORE = ['./', 'index.html', 'manifest.webmanifest', 'icon.svg'];
 
