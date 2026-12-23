@@ -17,8 +17,12 @@
 @media (prefers-color-scheme: dark){:root{--bg:#111;--fg:#f3f4f6;--dim:#9ca3af;--line:#2a2a2a;--card:#1a1a1a}}
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;background:var(--bg);color:var(--fg)}
-/* 横はみ出しは #app 側でふさぐ。html/body に overflow を付けると iOS で position:fixed/sticky がずれることがある */
-#app{overflow-x:clip}
+/* 画面全体はスクロールさせず、#app の中だけをスクロールさせる。
+   iOS（ホーム画面アプリ）では position:fixed の下端固定がずれることがあるため、
+   フロートボタンはスクロールしない body への絶対配置で右下に置く */
+html,body{height:100%}
+body{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden;position:relative}
+#app{flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:clip;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 body{font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;font-size:15px;line-height:1.55;-webkit-text-size-adjust:100%}
 button{font:inherit;cursor:pointer;background:none;border:none;color:inherit}
 a{color:var(--accent);overflow-wrap:anywhere}
@@ -44,7 +48,7 @@ main{max-width:760px;margin:0 auto;padding:0 12px 40px}
 .backbtn{display:block;width:100%;margin:18px 0 6px;padding:12px;border:1px solid var(--line);border-radius:8px;background:var(--card);text-align:center;font-size:15px}
 .empty{color:var(--dim);padding:24px 0;text-align:center}
 /* article */
-.articlewrap{background:#fff;color:#111;min-height:100vh}
+.articlewrap{background:#fff;color:#111;min-height:100%}
 .articlewrap .backbtn{background:#fff;color:#111;border-color:#d1d5db}
 .articleinner{max-width:760px;margin:0 auto;padding:0 12px 96px}
 .arthead{position:sticky;top:0;z-index:20;background:#fff;border-bottom:1px solid #e5e7eb;padding:10px 12px;display:flex;align-items:center;gap:8px}
@@ -59,10 +63,10 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 .cmtsec{margin-top:22px}
 .cmtsec h2{font-size:15px;border-bottom:2px solid #111;padding-bottom:4px}
 .cmt{padding:9px 0;border-bottom:1px solid #e5e7eb;white-space:pre-wrap;overflow-wrap:anywhere}
-.floatback{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#111;border:1px solid #d1d5db;border-radius:999px;padding:11px 18px;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.18);transform:translateZ(0)}
+.floatback{position:absolute;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:30;background:#fff;color:#111;border:1px solid #d1d5db;border-radius:999px;padding:11px 18px;font-size:15px;box-shadow:0 4px 16px rgba(0,0,0,.18)}
 .floatback[hidden]{display:none}
 /* viewer */
-#viewer{position:fixed;inset:0;z-index:100;background:rgba(0,0,0,.95);display:none;touch-action:none;overflow:hidden}
+#viewer{position:absolute;inset:0;z-index:100;background:rgba(0,0,0,.95);display:none;touch-action:none;overflow:hidden}
 #viewer.open{display:block}
 #viewer .stage{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
 #viewer img{max-width:100%;max-height:100%;user-select:none;-webkit-user-drag:none;touch-action:none}
@@ -86,7 +90,7 @@ const state = { data: null, blog: null, article: null, read: new Set(JSON.parse(
 // スクロール位置は一覧ビューごとに独立して保持する（記事のスクロールとは混ざらない）
 const scrollMemo = {};
 function listKey() { return state.blog ? 'blog:' + state.blog : 'top'; }
-function saveListScroll() { if (!state.article) scrollMemo[listKey()] = window.scrollY; }
+function saveListScroll() { if (!state.article) scrollMemo[listKey()] = $app.scrollTop; }
 function restoreListScroll() { restoreScrollSticky(scrollMemo[listKey()] || 0); }
 // 画面遷移の直後は、記事側の慣性スクロール等で保存済みの位置が上書きされないよう記録を止める。
 // 復元は1回で効かないことがあるため、位置が合うまで数回かけ直す（ユーザーが触ったら中止）。
@@ -97,8 +101,8 @@ function lockNav() { navLockUntil = Date.now() + 450; cancelStickyRestore(); }
 function restoreScrollSticky(y) {
   cancelStickyRestore();
   const apply = () => {
-    window.scrollTo(0, y);
-    if (Math.abs(window.scrollY - y) <= 2) { stickyRestore = null; return; }
+    $app.scrollTop = y;
+    if (Math.abs($app.scrollTop - y) <= 2) { stickyRestore = null; return; }
     if (stickyRestore && stickyRestore.tries > 0) {
       stickyRestore.tries--;
       stickyRestore.timer = setTimeout(() => requestAnimationFrame(apply), 60);
@@ -126,9 +130,9 @@ function scheduleSaveView() {
   viewSaveAt = now;
   saveView();
 }
-window.addEventListener('scroll', () => {
+$app.addEventListener('scroll', () => {
   if (Date.now() < navLockUntil) return; // 遷移直後は慣性スクロールで保存位置を上書きしない
-  if (state.article) articleScrollY = window.scrollY; else scrollMemo[listKey()] = window.scrollY;
+  if (state.article) articleScrollY = $app.scrollTop; else scrollMemo[listKey()] = $app.scrollTop;
   scheduleSaveView();
 }, { passive: true });
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveView(); });
@@ -194,7 +198,7 @@ function bindHeader() {
 async function refreshData() {
   if (refreshing) return;
   refreshing = true;
-  const y0 = window.scrollY;
+  const y0 = $app.scrollTop;
   if (!state.article) { render(); restoreScrollSticky(y0); }
   try {
     const res = await fetch('data/index.json', { cache: 'no-cache' });
@@ -203,7 +207,7 @@ async function refreshData() {
   } catch { /* オフライン時は何もしない */ }
   await fetchObanyuLive();
   refreshing = false;
-  if (!state.article) { const y = window.scrollY; render(); restoreScrollSticky(y); }
+  if (!state.article) { const y = $app.scrollTop; render(); restoreScrollSticky(y); }
 }
 /* ---------- おばにゅー直接取得（WordPress API） ---------- */
 const OBANYU_API = 'https://overwatch2-news.apexlegends-leaksnews.com/wp-json/wp/v2/posts?per_page=30&_fields=id,date_gmt,link,title,content';
@@ -471,7 +475,7 @@ async function openArticle(id, restoreY = null, fromY = null) {
   saveView();
   state.read.add(id); saveRead();
   renderArticle();
-  window.scrollTo(0, 0);
+  $app.scrollTop = 0;
   if (liveBodies.has(id)) {
     state.article.body = liveBodies.get(id);
     renderArticle();
@@ -529,7 +533,7 @@ function renderArticle() {
   $app.querySelectorAll('[data-artlink]').forEach(el => el.addEventListener('click', (e) => {
     e.preventDefault();
     if (Date.now() - lastNavAt < 600) return;
-    articleStack.push({ id: meta.id, y: window.scrollY });
+    articleStack.push({ id: meta.id, y: $app.scrollTop });
     openArticle(el.dataset.artlink);
   }));
   $app.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(el.dataset.view)));
@@ -620,7 +624,7 @@ if ('serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.j
     const fresh = await res.json();
     if (!rendered) { state.data = fresh; restoreView(); rendered = true; }
     else if (fresh.generatedAt !== state.data.generatedAt && !state.article) {
-      const y = window.scrollY;
+      const y = $app.scrollTop;
       state.data = fresh;
       render();
       restoreScrollSticky(y);
@@ -630,7 +634,7 @@ if ('serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.j
   }
   // おばにゅーは起動時にも裏で最新を取りに行く
   if (rendered && await fetchObanyuLive() && !state.article) {
-    const y = window.scrollY;
+    const y = $app.scrollTop;
     render();
     restoreScrollSticky(y);
   }
