@@ -62,6 +62,10 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 .post video{max-width:100%;display:block;margin:8px 0;border-radius:4px;background:#000}
 .ytwrap{position:relative;aspect-ratio:16/9;margin:8px 0;background:#000;border-radius:4px;overflow:hidden}
 .ytwrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.embedwrap{margin:8px 0}
+.embedwrap iframe{max-width:100%;border:0}
+.embedfallback{border:1px solid #e5e7eb;border-radius:12px;padding:12px;color:#111;background:#fff}
+.embedfallback a{color:var(--accent)}
 .post a{overflow-wrap:anywhere}
 .cmtsec{margin-top:22px}
 .cmtsec h2{font-size:15px;border-bottom:2px solid #111;padding-bottom:4px}
@@ -235,7 +239,7 @@ const AD_CLASS_RE = /(^|[-_\s])(ad|ads|advert|sponsor|pr|affiliate|rakuten|amazo
 const AD_URL_RE = /(amazon\.(co\.jp|com)\/(gp|dp|.*tag=)|rakuten|a8\.net|valuecommerce|accesstrade|ad\.|ads\.|doubleclick|googlesyndication|px\.a8|b\.hatena|share_|twitter-share|facebook\.com\/sharer|line\.me\/R\/msg|intent\/tweet)/i;
 const IMG_SKIP_RE = /(banner|logo|favicon|button|share|pixel|spacer|blank|badge)/i;
 function ytId(u) { const m = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/.exec(u || ''); return m ? m[1] : null; }
-const isMedia = (s) => !!(s.img || s.video || s.yt);
+const isMedia = (s) => !!(s.img || s.video || s.yt || s.embed);
 function parseStyleClient(style = '') {
   const out = {};
   for (const part of style.split(';')) {
@@ -312,16 +316,23 @@ function walkDom(node, ctx, items, base) {
     const raw = node.getAttribute('src') || node.getAttribute('data-src') || '';
     const src = raw ? absUrlClient(raw, base) : null;
     if (src && ytId(src)) { items.push({ br: 1 }); items.push({ yt: ytId(src) }); items.push({ br: 1 }); }
-    else if (src && /(nicovideo|vimeo|streamable|dailymotion)/.test(src)) { items.push({ br: 1 }); items.push({ text: '動画を見る', href: src }); items.push({ br: 1 }); }
+    else if (src && /(nicovideo|vimeo|streamable|dailymotion|instagram\.com|tiktok\.com|facebook\.com\/plugins)/.test(src)) { items.push({ br: 1 }); items.push({ embed: 'iframe', src }); items.push({ br: 1 }); }
     return;
   }
   if (tag === 'blockquote' && /twitter-tweet/.test(node.getAttribute('class') || '')) {
-    items.push({ br: 1 });
-    for (const c of node.childNodes) walkDom(c, nctx, items, base);
     const link = node.querySelector('a[href*="/status/"]');
-    if (link) { items.push({ br: 1 }); items.push({ text: 'Xの投稿を見る', href: absUrlClient(link.getAttribute('href'), base) }); }
-    items.push({ br: 1 });
-    return;
+    const url = link ? absUrlClient(link.getAttribute('href').split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'twitter', url, text: node.textContent.replace(/\s+/g, ' ').trim().slice(0, 500) }); items.push({ br: 1 }); return; }
+  }
+  if (tag === 'blockquote' && /instagram-media/.test(node.getAttribute('class') || '')) {
+    const perma = node.getAttribute('data-instgrm-permalink') || (node.querySelector('a[href*="instagram.com/"]') || {}).href;
+    const url = perma ? absUrlClient(String(perma).split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'instagram', url }); items.push({ br: 1 }); return; }
+  }
+  if (tag === 'blockquote' && /tiktok-embed/.test(node.getAttribute('class') || '')) {
+    const cite = node.getAttribute('cite') || (node.querySelector('a[href*="tiktok.com/"]') || {}).href;
+    const url = cite ? absUrlClient(String(cite).split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'tiktok', url }); items.push({ br: 1 }); return; }
   }
   if (tag === 'br') { items.push({ br: 1 }); return; }
   const BLOCK = new Set(['div', 'p', 'li', 'tr', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table', 'ul', 'ol', 'pre', 'figure', 'figcaption', 'dd', 'dt']);
@@ -522,6 +533,10 @@ function segHTML(s) {
   if (s.img) { const u = httpsUp(s.img); return '<img loading="lazy" src="' + esc(u) + '" alt="" data-view="' + esc(u) + '" onerror="this.style.display=\'none\'">'; }
   if (s.video) return '<video controls playsinline preload="metadata" src="' + esc(httpsUp(s.video)) + '"' + (s.poster ? ' poster="' + esc(httpsUp(s.poster)) + '"' : '') + '></video>';
   if (s.yt) return '<div class="ytwrap"><iframe loading="lazy" src="https://www.youtube-nocookie.com/embed/' + esc(s.yt) + '" title="YouTube" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>';
+  if (s.embed === 'twitter') return '<div class="embedwrap"><blockquote class="twitter-tweet" data-lang="ja"><p>' + esc(s.text || '') + '</p><a href="' + esc(s.url) + '">Xの投稿を見る</a></blockquote></div>';
+  if (s.embed === 'instagram') return '<div class="embedwrap"><blockquote class="instagram-media" data-instgrm-permalink="' + esc(s.url) + '" data-instgrm-version="14"><a href="' + esc(s.url) + '">Instagramの投稿を見る</a></blockquote></div>';
+  if (s.embed === 'tiktok') { const vid = (s.url.match(/video\/(\d+)/) || [])[1] || ''; return '<div class="embedwrap"><blockquote class="tiktok-embed" cite="' + esc(s.url) + '" data-video-id="' + esc(vid) + '"><a href="' + esc(s.url) + '">TikTokの動画を見る</a></blockquote></div>'; }
+  if (s.embed === 'iframe') return '<div class="embedwrap"><iframe loading="lazy" src="' + esc(httpsUp(s.src)) + '" width="100%" height="480" allowfullscreen></iframe></div>';
   if (s.href && (s.text || '') === s.href) {
     const y = ytId(s.href);
     if (y) return segHTML({ yt: y });
@@ -581,6 +596,25 @@ function renderArticle() {
     openArticle(el.dataset.artlink);
   }));
   $app.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => openViewer(el.dataset.view)));
+  loadEmbeds();
+}
+/* 外部サービスの埋め込み（X・Instagram・TikTok）を公式スクリプトでカード表示する */
+const embedScripts = {};
+function loadEmbedScript(key, src, onload) {
+  if (embedScripts[key]) { if (onload) embedScripts[key].then(onload); return; }
+  embedScripts[key] = new Promise((resolve) => {
+    const el = document.createElement('script');
+    el.src = src; el.async = true;
+    el.onload = () => resolve(true);
+    el.onerror = () => resolve(false);
+    document.head.appendChild(el);
+  });
+  if (onload) embedScripts[key].then(onload);
+}
+function loadEmbeds() {
+  if ($app.querySelector('.twitter-tweet')) loadEmbedScript('twitter', 'https://platform.twitter.com/widgets.js', () => { try { window.twttr && twttr.widgets.load($app); } catch (e) {} });
+  if ($app.querySelector('.instagram-media')) loadEmbedScript('instagram', 'https://www.instagram.com/embed.js', () => { try { window.instgrm && instgrm.Embeds.process(); } catch (e) {} });
+  if ($app.querySelector('.tiktok-embed')) loadEmbedScript('tiktok', 'https://www.tiktok.com/embed.js');
 }
 /* ---------- image viewer: pinch zoom ---------- */
 const viewer = document.getElementById('viewer'), vImg = document.getElementById('vImg'), vStage = document.getElementById('vStage'), vPct = document.getElementById('vPct');
