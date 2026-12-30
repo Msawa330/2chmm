@@ -296,6 +296,16 @@ function itemsToPosts(items) {
     cur.push(segs);
   });
   flush();
+  for (const post of posts) {
+    let lastMedia = '';
+    for (let i = post.length - 1; i >= 0; i--) {
+      const sg = post[i];
+      const key = sg.yt ? 'yt:' + sg.yt : sg.video ? 'v:' + sg.video : sg.img ? 'i:' + sg.img : '';
+      if (key && key === lastMedia) post.splice(i, 1);
+      else if (key) lastMedia = key;
+      else if (sg.text && sg.text.trim()) lastMedia = '';
+    }
+  }
   return posts.filter(p => p.some(s => isMedia(s) || (s.text || '').trim().length >= 1)).slice(0, 400);
 }
 
