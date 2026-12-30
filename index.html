@@ -552,7 +552,18 @@ function renderArticle() {
   if (!body) h += '<div class="empty">読み込み中…</div>';
   else if (body.missing || !body.posts || !body.posts.length) h += '<div class="empty">この記事の本文データはまだありません。<br><a href="' + esc(meta.url) + '" target="_blank" rel="noopener noreferrer">元記事を開く</a></div>';
   else {
-    for (const post of body.posts) h += '<div class="post">' + post.map(segHTML).join('') + '</div>';
+    for (const post of body.posts) {
+      let lastMedia = '';
+      const segs = post.filter(sg => {
+        const key = sg.yt ? 'yt:' + sg.yt : sg.video ? 'v:' + sg.video : sg.img ? 'i:' + sg.img
+          : (sg.href && sg.text === sg.href && ytId(sg.href)) ? 'yt:' + ytId(sg.href)
+          : (sg.href && sg.text === sg.href && /\.(mp4|webm|mov)(\?.*)?$/i.test(sg.href)) ? 'v:' + sg.href : '';
+        if (key && key === lastMedia) return false;
+        if (key) lastMedia = key; else if (sg.text && sg.text.trim()) lastMedia = '';
+        return true;
+      });
+      h += '<div class="post">' + segs.map(segHTML).join('') + '</div>';
+    }
     if (body.comments && body.comments.length) {
       h += '<div class="cmtsec"><h2>コメント</h2>';
       for (const c of body.comments) h += '<div class="cmt">' + esc(c) + '</div>';
