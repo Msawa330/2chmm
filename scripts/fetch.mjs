@@ -150,11 +150,12 @@ const DATE_PART = String.raw`(?:(?:20)?\d{2}/\d{1,2}/\d{1,2}\s*\([日月火水�
 const HEADER_LINE_RE = new RegExp(String.raw`^\s*\d{1,4}\s*[:：]\s*(?:[^:：\n]{0,40}?\s*[:：]?\s*)?` + DATE_PART + String.raw`(?:\s*ID\s*[:：]\s*\S+)?\s*$`);
 const HEADER_PREFIX_RE = new RegExp(String.raw`^\s*\d{1,4}\s*[:：]\s*(?:[^:：\n]{0,40}?\s*[:：]?\s*)?` + DATE_PART + String.raw`(?:\s*ID\s*[:：]\s*\S+)?\s+`);
 // 「1: 名前」だけの短いヘッダー行 (WP系まとめ等)
+const NAME_HEADER_RE = /^\s*\d{1,4}\s+名前\s*[:：].*ID\s*[:：]\s*\S+\s*$/;
 const SHORT_HEADER_RE = /^\s*\d{1,4}\s*[:：]\s*\S[^:：\n]{0,30}$/;
 function isHeaderLine(text, hasMoreLines) {
   const t = text.trim();
   if (!t) return false;
-  if (HEADER_LINE_RE.test(t)) return true;
+  if (HEADER_LINE_RE.test(t) || NAME_HEADER_RE.test(t)) return true;
   if (hasMoreLines && SHORT_HEADER_RE.test(t) && !/[。！？!?、,」』）)]/.test(t.slice(t.indexOf(':') + 1)) && t.length <= 36) return true;
   return false;
 }
@@ -171,14 +172,16 @@ function parseStyle(style = '') {
 }
 const AD_CLASS_RE = /(^|[-_\s])(ad|ads|advert|sponsor|pr|affiliate|rakuten|amazon)([-_\s]|$)/i;
 const AD_URL_RE = /(amazon\.(co\.jp|com)\/(gp|dp|.*tag=)|rakuten|a8\.net|valuecommerce|accesstrade|ad\.|ads\.|doubleclick|googlesyndication|px\.a8|b\.hatena|share_|twitter-share|facebook\.com\/sharer|line\.me\/R\/msg|intent\/tweet)/i;
-const IMG_SKIP_RE = /(banner|logo|icon|favicon|button|btn|share|pixel|spacer|blank|hatena|bookmark|feedly|pocket|line_|twitter|facebook|instagram|ranking|badge)/i;
+const IMG_SKIP_RE = /(banner|logo|favicon|button|share|pixel|spacer|blank|badge)/i;
+function ytId(u) { const m = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/.exec(u || ''); return m ? m[1] : null; }
+const isMedia = (s) => !!(s.img || s.video || s.yt);
 
 /* body walker: node -> flat items (segments + breaks), inheriting inline style */
 function walkBody(node, ctx, items, base) {
   if (typeof node === 'string') {
     const text = node.replace(/[ \t\r\f\v]+/g, ' ');
     // ベタ書き画像URLを画像化
-    const urlRe = /(https?:\/\/[^\s"'<>]+)/g;
+    const urlRe = /(https?:\/\/[^\s"'<>]+|imgur\.com\/[A-Za-z0-9]{5,8})/g;
     let last = 0, m;
     while ((m = urlRe.exec(text))) {
       const before = text.slice(last, m.index);
@@ -186,7 +189,9 @@ function walkBody(node, ctx, items, base) {
       const u = m[1].replace(/[)、。」』]+$/, '');
       const rest = m[1].slice(u.length);
       if (/\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(u)) items.push({ img: u });
-      else if (/^https?:\/\/imgur\.com\/([A-Za-z0-9]{5,8})\/?$/.test(u)) items.push({ img: `https://i.imgur.com/${RegExp.$1}.jpg` });
+      else if (/\.(mp4|webm|mov)(\?.*)?$/i.test(u)) items.push({ video: u });
+      else if (ytId(u)) items.push({ yt: ytId(u) });
+      else if (/^(?:https?:\/\/)?imgur\.com\/([A-Za-z0-9]{5,8})\/?$/.test(u)) items.push({ img: `https://i.imgur.com/${RegExp.$1}.jpg` });
       else items.push({ ...ctx, text: u });
       if (rest) items.push({ ...ctx, text: rest });
       last = m.index + m[1].length;
@@ -199,6 +204,7 @@ function walkBody(node, ctx, items, base) {
   if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'form' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
   const cls = (node.attrs.class || '') + ' ' + (node.attrs.id || '');
   if (AD_CLASS_RE.test(cls)) return;
+  if (classTokens(node).includes('t_h')) { items.push({ postbreak: 1 }); return; } // 投稿ヘッダー（番号・名前・ID）
   const nctx = { ...ctx };
   const st = parseStyle(node.attrs.style || '');
   if (st.color) nctx.color = st.color;
@@ -218,21 +224,37 @@ function walkBody(node, ctx, items, base) {
     if (href && /^https?:/.test(href) && !AD_URL_RE.test(href)) nctx.href = href; else nctx.href = undefined;
   }
   if (tag === 'img') {
-    const src = node.attrs.src || node.attrs['data-src'] || node.attrs['data-original'] || '';
-    const u = src ? absUrl(src, base) : null;
+    if (node.attrs.hidden !== undefined) return;
+    const srcset = node.attrs['data-srcset'] || node.attrs.srcset || '';
+    const fromSet = srcset ? srcset.split(',').map(x => x.trim().split(/\s+/)[0]).filter(Boolean).pop() : '';
+    const cands = [node.attrs['data-src'], node.attrs['data-original'], node.attrs['data-lazy-src'], fromSet, node.attrs.src].filter(Boolean);
     const w = parseInt(node.attrs.width || ''), hgt = parseInt(node.attrs.height || '');
-    if (u && /^https?:/.test(u) && !IMG_SKIP_RE.test(u) && !AD_URL_RE.test(u) && !(w > 0 && w <= 2) && !(hgt > 0 && hgt <= 2)) items.push({ img: u });
+    for (const src of cands) {
+      const u = absUrl(src, base);
+      if (u && /^https?:/.test(u) && !IMG_SKIP_RE.test(u) && !AD_URL_RE.test(u) && !(w > 0 && w <= 2) && !(hgt > 0 && hgt <= 2)) { items.push({ img: u }); break; }
+    }
     return;
   }
   if (tag === 'video') {
-    const src = node.attrs.src || node.children.find(c => typeof c !== 'string' && c.tag === 'source')?.attrs.src;
+    const src = node.attrs.src || node.attrs['data-src'] || node.children.find(c => typeof c !== 'string' && c.tag === 'source')?.attrs.src;
     const u = src ? absUrl(src, base) : null;
-    if (u) { items.push({ br: 1 }); items.push({ text: u, href: u }); items.push({ br: 1 }); }
+    const poster = node.attrs.poster ? absUrl(node.attrs.poster, base) : null;
+    if (u && /^https?:/.test(u)) { items.push({ br: 1 }); items.push(poster ? { video: u, poster } : { video: u }); items.push({ br: 1 }); }
     return;
   }
   if (tag === 'iframe') {
-    const src = node.attrs.src ? absUrl(node.attrs.src, base) : null;
-    if (src && /youtube/.test(src)) { items.push({ br: 1 }); items.push({ text: src, href: src }); items.push({ br: 1 }); }
+    const raw = node.attrs.src || node.attrs['data-src'] || '';
+    const src = raw ? absUrl(raw, base) : null;
+    if (src && ytId(src)) { items.push({ br: 1 }); items.push({ yt: ytId(src) }); items.push({ br: 1 }); }
+    else if (src && /(nicovideo|vimeo|streamable|dailymotion)/.test(src)) { items.push({ br: 1 }); items.push({ text: '動画を見る', href: src }); items.push({ br: 1 }); }
+    return;
+  }
+  if (tag === 'blockquote' && /twitter-tweet/.test(node.attrs.class || '')) {
+    items.push({ br: 1 });
+    for (const c of node.children) walkBody(c, nctx, items, base);
+    const link = findAll(node, nd => nd.tag === 'a' && /(twitter|x)\.com\/[^/]+\/status\//.test(nd.attrs.href || ''))[0];
+    if (link) { items.push({ br: 1 }); items.push({ text: 'Xの投稿を見る', href: absUrl(link.attrs.href, base) }); }
+    items.push({ br: 1 });
     return;
   }
   if (tag === 'br') { items.push({ br: 1 }); return; }
@@ -254,26 +276,27 @@ function itemsToPosts(items) {
   const posts = [];
   let cur = [];
   const flush = () => {
-    const cleaned = cur.map(segs => segs.filter(s => s.img || (s.text && s.text.trim()))).filter(segs => segs.length);
-    const norm = cleaned.map(segs => segs.map(s => s.img ? s : { ...s, text: s.text.replace(/\s+/g, ' ').trim() === '' ? ' ' : s.text }));
-    const has = norm.some(segs => segs.some(s => s.img || (s.text || '').trim()));
+    const cleaned = cur.map(segs => segs.filter(s => isMedia(s) || (s.text && s.text.trim()))).filter(segs => segs.length);
+    const norm = cleaned.map(segs => segs.map(s => isMedia(s) ? s : { ...s, text: s.text.replace(/\s+/g, ' ').trim() === '' ? ' ' : s.text }));
+    const has = norm.some(segs => segs.some(s => isMedia(s) || (s.text || '').trim()));
     if (has) posts.push(norm.flatMap(segs => [...segs, { br: 1 }]).slice(0, -1));
     cur = [];
   };
   lines.forEach((segs, li) => {
-    const text = segs.map(s => s.img ? '' : (s.text || '')).join('');
-    const hasImg = segs.some(s => s.img);
+    if (segs.some(s => s.postbreak)) { flush(); return; }
+    const text = segs.map(s => isMedia(s) ? '' : (s.text || '')).join('');
+    const hasImg = segs.some(s => isMedia(s));
     if (!hasImg && isHeaderLine(text, li < lines.length - 1)) { flush(); return; }
     if (!hasImg && HEADER_PREFIX_RE.test(text)) {
       flush();
       const stripped = text.replace(HEADER_PREFIX_RE, '');
-      const first = segs.find(s => !s.img && s.text);
+      const first = segs.find(s => !isMedia(s) && s.text);
       if (first) { const pos = first.text.indexOf(stripped.slice(0, 10)); first.text = pos >= 0 ? first.text.slice(pos) : stripped; }
     }
     cur.push(segs);
   });
   flush();
-  return posts.filter(p => p.some(s => s.img || (s.text || '').trim().length >= 1)).slice(0, 400);
+  return posts.filter(p => p.some(s => isMedia(s) || (s.text || '').trim().length >= 1)).slice(0, 400);
 }
 
 /* ---------------- article page extraction ---------------- */
@@ -317,19 +340,20 @@ const BODY_SELECTORS = [
   nd => nd.tag === 'article',
 ];
 function extractBody(root, base) {
-  const tb = findAll(root, nd => hasClass(nd, 't_b'));
-  if (tb.length >= 1) {
-    const posts = [];
-    // .t_b自身のstyle（色・大きさ・太字）を効かせるため、子ではなく要素ごと歩く
-    for (const el of tb) { const items = []; walkBody(el, {}, items, base); posts.push(...itemsToPosts(items)); }
-    if (posts.length) return posts;
-  }
+  // 本文コンテナ全体を歩く。.t_b（投稿本文）だけを拾うと、投稿の間に置かれた
+  // 画像・動画・埋め込みが全部落ちてしまうため、コンテナが無い場合の予備に回す
   let container = null;
   for (const sel of BODY_SELECTORS) {
     const cands = findAll(root, sel).filter(nd => !findAll(nd, x => hasClass(x, 'commenttext')).length || hasClass(nd, 'article-body'));
     if (cands.length) { container = cands.sort((a, b) => textOf(b).length - textOf(a).length)[0]; break; }
   }
   if (!container) {
+    const tb = findAll(root, nd => hasClass(nd, 't_b'));
+    if (tb.length >= 1) {
+      const posts = [];
+      for (const el of tb) { const items = []; walkBody(el, {}, items, base); posts.push(...itemsToPosts(items)); }
+      if (posts.length) return posts;
+    }
     const divs = findAll(root, nd => nd.tag === 'div');
     container = divs.sort((a, b) => textOf(b).length - textOf(a).length)[0] || root;
   }
@@ -464,11 +488,13 @@ async function main() {
 
   /* fetch-state: 本文取得の失敗回数と失敗理由を記録し、5回失敗した記事は以後スキップする */
   const statePath = join(DATA_DIR, 'fetch-state.json');
-  const fetchState = { failed: {}, errors: {} };
+  const BODY_VERSION = 2; // 抽出方式の版。上げると直近分を取り直す
+  const fetchState = { failed: {}, errors: {}, bodyVersion: 0 };
   try {
     const s = JSON.parse(await readFile(statePath, 'utf8'));
     if (s && s.failed && typeof s.failed === 'object') fetchState.failed = s.failed;
     if (s && s.errors && typeof s.errors === 'object') fetchState.errors = s.errors;
+    if (s && typeof s.bodyVersion === 'number') fetchState.bodyVersion = s.bodyVersion;
     // 旧方式（理由を記録していなかった頃）に上限へ達した記事は、取得方法の見直しに合わせて1回だけ再挑戦させる
     for (const k of Object.keys(fetchState.failed)) if (fetchState.failed[k] >= 5 && !fetchState.errors[k]) fetchState.failed[k] = 4;
     log('fetch-state loaded: failed entries', Object.keys(fetchState.failed).length);
@@ -559,9 +585,11 @@ async function main() {
   }
 
   /* 6) 本文取得 (本文のない全記事が対象・上限なし。ブログ間でラウンドロビンに並べ、途中で止まっても特定ブログだけが残らないようにする) */
+  const refetchCutoff = fetchState.bodyVersion < BODY_VERSION ? Date.now() - 21 * 86400000 : Infinity;
+  if (refetchCutoff !== Infinity) log('body extraction upgraded: refetching articles since', new Date(refetchCutoff).toISOString());
   const byBlog = new Map();
   for (const a of articles.values()) {
-    if (existingBodies.has(a.id)) { delete fetchState.failed[a.id]; continue; }
+    if (existingBodies.has(a.id) && (a.publishedAt || 0) < refetchCutoff) { delete fetchState.failed[a.id]; continue; }
     if ((fetchState.failed[a.id] || 0) >= 5) continue;
     if (!byBlog.has(a.blogKey)) byBlog.set(a.blogKey, []);
     byBlog.get(a.blogKey).push(a);
@@ -645,6 +673,7 @@ async function main() {
   await Promise.all(Array.from({ length: 8 }, worker));
 
   /* 7) index.json 出力 */
+  fetchState.bodyVersion = BODY_VERSION;
   await writeFile(statePath, JSON.stringify(fetchState));
   const finalBodies = new Set();
   for (const f of await readdir(ARTICLES_DIR)) if (f.endsWith('.json')) finalBodies.add(f.replace('.json', ''));
