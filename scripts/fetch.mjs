@@ -174,7 +174,7 @@ const AD_CLASS_RE = /(^|[-_\s])(ad|ads|advert|sponsor|pr|affiliate|rakuten|amazo
 const AD_URL_RE = /(amazon\.(co\.jp|com)\/(gp|dp|.*tag=)|rakuten|a8\.net|valuecommerce|accesstrade|ad\.|ads\.|doubleclick|googlesyndication|px\.a8|b\.hatena|share_|twitter-share|facebook\.com\/sharer|line\.me\/R\/msg|intent\/tweet)/i;
 const IMG_SKIP_RE = /(banner|logo|favicon|button|share|pixel|spacer|blank|badge)/i;
 function ytId(u) { const m = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/.exec(u || ''); return m ? m[1] : null; }
-const isMedia = (s) => !!(s.img || s.video || s.yt);
+const isMedia = (s) => !!(s.img || s.video || s.yt || s.embed);
 
 /* body walker: node -> flat items (segments + breaks), inheriting inline style */
 function walkBody(node, ctx, items, base) {
@@ -246,16 +246,23 @@ function walkBody(node, ctx, items, base) {
     const raw = node.attrs.src || node.attrs['data-src'] || '';
     const src = raw ? absUrl(raw, base) : null;
     if (src && ytId(src)) { items.push({ br: 1 }); items.push({ yt: ytId(src) }); items.push({ br: 1 }); }
-    else if (src && /(nicovideo|vimeo|streamable|dailymotion)/.test(src)) { items.push({ br: 1 }); items.push({ text: '動画を見る', href: src }); items.push({ br: 1 }); }
+    else if (src && /(nicovideo|vimeo|streamable|dailymotion|instagram\.com|tiktok\.com|facebook\.com\/plugins)/.test(src)) { items.push({ br: 1 }); items.push({ embed: 'iframe', src }); items.push({ br: 1 }); }
     return;
   }
   if (tag === 'blockquote' && /twitter-tweet/.test(node.attrs.class || '')) {
-    items.push({ br: 1 });
-    for (const c of node.children) walkBody(c, nctx, items, base);
     const link = findAll(node, nd => nd.tag === 'a' && /(twitter|x)\.com\/[^/]+\/status\//.test(nd.attrs.href || ''))[0];
-    if (link) { items.push({ br: 1 }); items.push({ text: 'Xの投稿を見る', href: absUrl(link.attrs.href, base) }); }
-    items.push({ br: 1 });
-    return;
+    const url = link ? absUrl(link.attrs.href.split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'twitter', url, text: textOf(node).replace(/\s+/g, ' ').trim().slice(0, 500) }); items.push({ br: 1 }); return; }
+  }
+  if (tag === 'blockquote' && /instagram-media/.test(node.attrs.class || '')) {
+    const perma = node.attrs['data-instgrm-permalink'] || findAll(node, nd => nd.tag === 'a' && /instagram\.com\/(p|reel)\//.test(nd.attrs.href || ''))[0]?.attrs.href;
+    const url = perma ? absUrl(perma.split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'instagram', url }); items.push({ br: 1 }); return; }
+  }
+  if (tag === 'blockquote' && /tiktok-embed/.test(node.attrs.class || '')) {
+    const cite = node.attrs.cite || findAll(node, nd => nd.tag === 'a' && /tiktok\.com\/@[^/]+\/video\//.test(nd.attrs.href || ''))[0]?.attrs.href;
+    const url = cite ? absUrl(cite.split('?')[0], base) : null;
+    if (url) { items.push({ br: 1 }); items.push({ embed: 'tiktok', url }); items.push({ br: 1 }); return; }
   }
   if (tag === 'br') { items.push({ br: 1 }); return; }
   const BLOCK = new Set(['div', 'p', 'li', 'tr', 'blockquote', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'section', 'article', 'table', 'ul', 'ol', 'pre', 'figure', 'figcaption', 'dd', 'dt']);
@@ -498,7 +505,7 @@ async function main() {
 
   /* fetch-state: 本文取得の失敗回数と失敗理由を記録し、5回失敗した記事は以後スキップする */
   const statePath = join(DATA_DIR, 'fetch-state.json');
-  const BODY_VERSION = 2; // 抽出方式の版。上げると直近分を取り直す
+  const BODY_VERSION = 3; // 抽出方式の版。上げると直近分を取り直す
   const fetchState = { failed: {}, errors: {}, bodyVersion: 0 };
   try {
     const s = JSON.parse(await readFile(statePath, 'utf8'));
