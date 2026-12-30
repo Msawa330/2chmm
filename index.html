@@ -59,6 +59,9 @@ h1.atitle{font-size:19px;line-height:1.45;margin:14px 0 4px;overflow-wrap:anywhe
 .adate{font-size:12px;color:#6b7280;margin-bottom:10px}
 .post{padding:10px 0;border-bottom:1px solid #e5e7eb;overflow-wrap:anywhere;word-break:break-word}
 .post img{max-width:100%;height:auto;display:block;margin:8px 0;border-radius:4px}
+.post video{max-width:100%;display:block;margin:8px 0;border-radius:4px;background:#000}
+.ytwrap{position:relative;aspect-ratio:16/9;margin:8px 0;background:#000;border-radius:4px;overflow:hidden}
+.ytwrap iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
 .post a{overflow-wrap:anywhere}
 .cmtsec{margin-top:22px}
 .cmtsec h2{font-size:15px;border-bottom:2px solid #111;padding-bottom:4px}
@@ -230,7 +233,9 @@ function isHeaderLine(text, hasMoreLines) {
 const FONT_SIZE_MAP = { 1: 10, 2: 13, 3: 16, 4: 18, 5: 24, 6: 32, 7: 48 };
 const AD_CLASS_RE = /(^|[-_\s])(ad|ads|advert|sponsor|pr|affiliate|rakuten|amazon)([-_\s]|$)/i;
 const AD_URL_RE = /(amazon\.(co\.jp|com)\/(gp|dp|.*tag=)|rakuten|a8\.net|valuecommerce|accesstrade|ad\.|ads\.|doubleclick|googlesyndication|px\.a8|b\.hatena|share_|twitter-share|facebook\.com\/sharer|line\.me\/R\/msg|intent\/tweet)/i;
-const IMG_SKIP_RE = /(banner|logo|icon|favicon|button|btn|share|pixel|spacer|blank|hatena|bookmark|feedly|pocket|line_|twitter|facebook|instagram|ranking|badge)/i;
+const IMG_SKIP_RE = /(banner|logo|favicon|button|share|pixel|spacer|blank|badge)/i;
+function ytId(u) { const m = /(?:youtube(?:-nocookie)?\.com\/(?:watch\?[^#]*v=|embed\/|shorts\/|live\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/.exec(u || ''); return m ? m[1] : null; }
+const isMedia = (s) => !!(s.img || s.video || s.yt);
 function parseStyleClient(style = '') {
   const out = {};
   for (const part of style.split(';')) {
@@ -243,7 +248,7 @@ function absUrlClient(u, base) { try { return new URL(u, base).href; } catch { r
 function walkDom(node, ctx, items, base) {
   if (node.nodeType === 3) {
     const text = node.nodeValue.replace(/[ \t\r\f\v]+/g, ' ');
-    const urlRe = /(https?:\/\/[^\s"'<>]+)/g;
+    const urlRe = /(https?:\/\/[^\s"'<>]+|imgur\.com\/[A-Za-z0-9]{5,8})/g;
     let last = 0, m;
     while ((m = urlRe.exec(text))) {
       const before = text.slice(last, m.index);
@@ -251,7 +256,9 @@ function walkDom(node, ctx, items, base) {
       const u = m[1].replace(/[)、。」』]+$/, '');
       const rest = m[1].slice(u.length);
       if (/\.(jpe?g|png|gif|webp)(\?.*)?$/i.test(u)) items.push({ img: u });
-      else if (/^https?:\/\/imgur\.com\/([A-Za-z0-9]{5,8})\/?$/.test(u)) items.push({ img: 'https://i.imgur.com/' + RegExp.$1 + '.jpg' });
+      else if (/\.(mp4|webm|mov)(\?.*)?$/i.test(u)) items.push({ video: u });
+      else if (ytId(u)) items.push({ yt: ytId(u) });
+      else if (/^(?:https?:\/\/)?imgur\.com\/([A-Za-z0-9]{5,8})\/?$/.test(u)) items.push({ img: 'https://i.imgur.com/' + RegExp.$1 + '.jpg' });
       else items.push({ ...ctx, text: u });
       if (rest) items.push({ ...ctx, text: rest });
       last = m.index + m[1].length;
@@ -265,6 +272,7 @@ function walkDom(node, ctx, items, base) {
   if (tag === 'script' || tag === 'style' || tag === 'noscript' || tag === 'form' || tag === 'select' || tag === 'textarea' || tag === 'button') return;
   const cls = (node.getAttribute('class') || '') + ' ' + (node.getAttribute('id') || '');
   if (AD_CLASS_RE.test(cls)) return;
+  if ((node.getAttribute('class') || '').split(/\s+/).includes('t_h')) { items.push({ postbreak: 1 }); return; }
   const nctx = { ...ctx };
   const st = parseStyleClient(node.getAttribute('style') || '');
   if (st.color) nctx.color = st.color;
@@ -281,22 +289,38 @@ function walkDom(node, ctx, items, base) {
     if (href && /^https?:/.test(href) && !AD_URL_RE.test(href)) nctx.href = href; else nctx.href = undefined;
   }
   if (tag === 'img') {
-    const src = node.getAttribute('src') || node.getAttribute('data-src') || node.getAttribute('data-original') || '';
-    const u = src ? absUrlClient(src, base) : null;
+    if (node.hasAttribute('hidden')) return;
+    const srcset = node.getAttribute('data-srcset') || node.getAttribute('srcset') || '';
+    const fromSet = srcset ? srcset.split(',').map(x => x.trim().split(/\s+/)[0]).filter(Boolean).pop() : '';
+    const cands = [node.getAttribute('data-src'), node.getAttribute('data-original'), node.getAttribute('data-lazy-src'), fromSet, node.getAttribute('src')].filter(Boolean);
     const w = parseInt(node.getAttribute('width') || ''), hgt = parseInt(node.getAttribute('height') || '');
-    if (u && /^https?:/.test(u) && !IMG_SKIP_RE.test(u) && !AD_URL_RE.test(u) && !(w > 0 && w <= 2) && !(hgt > 0 && hgt <= 2)) items.push({ img: u });
+    for (const src of cands) {
+      const u = absUrlClient(src, base);
+      if (u && /^https?:/.test(u) && !IMG_SKIP_RE.test(u) && !AD_URL_RE.test(u) && !(w > 0 && w <= 2) && !(hgt > 0 && hgt <= 2)) { items.push({ img: u }); break; }
+    }
     return;
   }
   if (tag === 'video') {
     const srcEl = node.querySelector('source');
-    const src = node.getAttribute('src') || (srcEl && srcEl.getAttribute('src'));
+    const src = node.getAttribute('src') || node.getAttribute('data-src') || (srcEl && srcEl.getAttribute('src'));
     const u = src ? absUrlClient(src, base) : null;
-    if (u) { items.push({ br: 1 }); items.push({ text: u, href: u }); items.push({ br: 1 }); }
+    const poster = node.getAttribute('poster') ? absUrlClient(node.getAttribute('poster'), base) : null;
+    if (u && /^https?:/.test(u)) { items.push({ br: 1 }); items.push(poster ? { video: u, poster } : { video: u }); items.push({ br: 1 }); }
     return;
   }
   if (tag === 'iframe') {
-    const src = node.getAttribute('src') ? absUrlClient(node.getAttribute('src'), base) : null;
-    if (src && /youtube/.test(src)) { items.push({ br: 1 }); items.push({ text: src, href: src }); items.push({ br: 1 }); }
+    const raw = node.getAttribute('src') || node.getAttribute('data-src') || '';
+    const src = raw ? absUrlClient(raw, base) : null;
+    if (src && ytId(src)) { items.push({ br: 1 }); items.push({ yt: ytId(src) }); items.push({ br: 1 }); }
+    else if (src && /(nicovideo|vimeo|streamable|dailymotion)/.test(src)) { items.push({ br: 1 }); items.push({ text: '動画を見る', href: src }); items.push({ br: 1 }); }
+    return;
+  }
+  if (tag === 'blockquote' && /twitter-tweet/.test(node.getAttribute('class') || '')) {
+    items.push({ br: 1 });
+    for (const c of node.childNodes) walkDom(c, nctx, items, base);
+    const link = node.querySelector('a[href*="/status/"]');
+    if (link) { items.push({ br: 1 }); items.push({ text: 'Xの投稿を見る', href: absUrlClient(link.getAttribute('href'), base) }); }
+    items.push({ br: 1 });
     return;
   }
   if (tag === 'br') { items.push({ br: 1 }); return; }
@@ -315,25 +339,26 @@ function itemsToPostsClient(items) {
   const posts = [];
   let cur = [];
   const flush = () => {
-    const cleaned = cur.map(segs => segs.filter(s => s.img || (s.text && s.text.trim()))).filter(segs => segs.length);
-    const has = cleaned.some(segs => segs.some(s => s.img || (s.text || '').trim()));
+    const cleaned = cur.map(segs => segs.filter(s => isMedia(s) || (s.text && s.text.trim()))).filter(segs => segs.length);
+    const has = cleaned.some(segs => segs.some(s => isMedia(s) || (s.text || '').trim()));
     if (has) posts.push(cleaned.flatMap(segs => [...segs, { br: 1 }]).slice(0, -1));
     cur = [];
   };
   lines.forEach((segs, li) => {
-    const text = segs.map(s => s.img ? '' : (s.text || '')).join('');
-    const hasImg = segs.some(s => s.img);
+    if (segs.some(s => s.postbreak)) { flush(); return; }
+    const text = segs.map(s => isMedia(s) ? '' : (s.text || '')).join('');
+    const hasImg = segs.some(s => isMedia(s));
     if (!hasImg && isHeaderLine(text, li < lines.length - 1)) { flush(); return; }
     if (!hasImg && HEADER_PREFIX_RE.test(text)) {
       flush();
       const stripped = text.replace(HEADER_PREFIX_RE, '');
-      const first = segs.find(s => !s.img && s.text);
+      const first = segs.find(s => !isMedia(s) && s.text);
       if (first) { const pos = first.text.indexOf(stripped.slice(0, 10)); first.text = pos >= 0 ? first.text.slice(pos) : stripped; }
     }
     cur.push(segs);
   });
   flush();
-  return posts.filter(p => p.some(s => s.img || (s.text || '').trim().length >= 1)).slice(0, 400);
+  return posts.filter(p => p.some(s => isMedia(s) || (s.text || '').trim().length >= 1)).slice(0, 400);
 }
 function htmlToPosts(html, base) {
   const doc = new DOMParser().parseFromString(html || '', 'text/html');
@@ -492,8 +517,16 @@ async function openArticle(id, restoreY = null, fromY = null) {
     if (restoreY) { restoreScrollSticky(restoreY); articleScrollY = restoreY; }
   }
 }
+function httpsUp(u) { return String(u || '').replace(/^http:\/\//, 'https://'); }
 function segHTML(s) {
-  if (s.img) return '<img loading="lazy" src="' + esc(s.img) + '" alt="" data-view="' + esc(s.img) + '">';
+  if (s.img) { const u = httpsUp(s.img); return '<img loading="lazy" src="' + esc(u) + '" alt="" data-view="' + esc(u) + '" onerror="this.style.display=\'none\'">'; }
+  if (s.video) return '<video controls playsinline preload="metadata" src="' + esc(httpsUp(s.video)) + '"' + (s.poster ? ' poster="' + esc(httpsUp(s.poster)) + '"' : '') + '></video>';
+  if (s.yt) return '<div class="ytwrap"><iframe loading="lazy" src="https://www.youtube-nocookie.com/embed/' + esc(s.yt) + '" title="YouTube" allow="accelerometer; autoplay; encrypted-media; picture-in-picture" allowfullscreen></iframe></div>';
+  if (s.href && (s.text || '') === s.href) {
+    const y = ytId(s.href);
+    if (y) return segHTML({ yt: y });
+    if (/\.(mp4|webm|mov)(\?.*)?$/i.test(s.href)) return segHTML({ video: s.href });
+  }
   if (s.br) return '<br>';
   let style = '';
   if (s.color) style += 'color:' + String(s.color).replace(/[^a-zA-Z0-9#(),.% -]/g, '') + ';';
